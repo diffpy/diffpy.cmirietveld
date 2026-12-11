@@ -17,6 +17,10 @@
 powder diffraction data."""
 
 from diffpy.cmirietveld.backgrounds import Background, ChebyshevBackground
+from diffpy.cmirietveld.basepowderdiffractiongenerator import (
+    BasePowderDiffractionGenerator,
+    ComponentTranslation,
+)
 from diffpy.cmirietveld.component import Component
 from diffpy.cmirietveld.corrections import (
     IntensityCorrection,
@@ -53,6 +57,8 @@ from diffpy.cmirietveld.sources import (
 from diffpy.cmirietveld.version import __version__  # noqa
 
 __all__ = [
+    "BasePowderDiffractionGenerator",
+    "ComponentTranslation",
     "PowderDiffractionGenerator",
     "Component",
     "IntensitySource",

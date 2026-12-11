@@ -5,7 +5,7 @@ import matplotlib
 import numpy as np
 import pytest
 from numpy.polynomial import chebyshev
-from pyobjcryst.crystal import create_crystal_from_cif
+from pyobjcryst.crystal import Crystal, create_crystal_from_cif
 from pyobjcryst.powderpattern import PowderPattern
 from pyobjcryst.reflectionprofile import (
     ReflectionProfilePseudoVoigt,
@@ -13,12 +13,21 @@ from pyobjcryst.reflectionprofile import (
 )
 
 from diffpy.cmirietveld.backgrounds import Background, ChebyshevBackground
+from diffpy.cmirietveld.basepowderdiffractiongenerator import (
+    BasePowderDiffractionGenerator,
+    ComponentTranslation,
+)
 from diffpy.cmirietveld.component import Component
 from diffpy.cmirietveld.instruments import ConstantWavelengthInstrument
-from diffpy.cmirietveld.peak_profiles import PeakProfile, PseudoVoigtProfile
+from diffpy.cmirietveld.peak_profiles import (
+    PeakProfile,
+    PseudoVoigtProfile,
+    TCHProfile,
+)
 from diffpy.cmirietveld.powderdiffractiongenerator import (
     PowderDiffractionGenerator,
 )
+from diffpy.cmistructure import structure_to_parameter_set
 from diffpy.srfit.fitbase import FitContribution, Profile
 
 TESTDATA_DIR = Path(__file__).parent / "testdata"
@@ -140,6 +149,149 @@ class ExternalBackground(Background):
         return background
 
 
+class ExternalInstrumentTranslation(ComponentTranslation):
+    """Pass a ConstantWavelengthInstrument to an ExternalEngine.
+
+    The polarization rate is a setting, so it is passed by ``install``;
+    the wavelength and the zero shift are Parameters, passed by
+    ``update``.
+    """
+
+    def install(self, component, generator):
+        settings = component.get_settings()
+        generator._polarization_rate = settings["polarization_rate"]
+
+    def update(self, component, generator):
+        generator._wavelength = component.wavelength.value
+        generator._zero = component.zero.value
+
+
+class ExternalWidthTranslation(ComponentTranslation):
+    """Pass the Gaussian widths U, V and W of a peak profile to an
+    ExternalEngine."""
+
+    def install(self, component, generator):
+        pass
+
+    def update(self, component, generator):
+        generator._widths = (
+            component.U.value,
+            component.V.value,
+            component.W.value,
+        )
+
+
+class ExternalEngine(BasePowderDiffractionGenerator):
+    """A calculation engine that stands for one written in another
+    package.
+
+    The package doesn't know this class, so the base generator's
+    behaviour holding for it shows that a new engine needs no change to
+    the package. It calculates, with NumPy, a Gaussian peak of height 1
+    at each reflection of the structure's orthorhombic cell up to index
+    3, times ``1 + f cos^2(2theta)`` for the polarization rate f, with
+    the squared full width ``U tan^2(theta) + V tan(theta) + W``. It
+    takes a pyobjcryst Crystal or a ParameterSet made from one, supports
+    a ConstantWavelengthInstrument and a TCHProfile but not a
+    PseudoVoigtProfile, and differentiates the pattern with respect to
+    W.
+    """
+
+    translations = {
+        ConstantWavelengthInstrument: ExternalInstrumentTranslation(),
+        TCHProfile: ExternalWidthTranslation(),
+    }
+
+    def _make_phase(self, structure, name):
+        if not isinstance(structure, Crystal):
+            raise ValueError(
+                f"set_structure was given a {type(structure).__name__}, "
+                "which ExternalEngine can't calculate with. Please give a "
+                "pyobjcryst Crystal."
+            )
+        phase = structure_to_parameter_set(name, structure)
+        return phase
+
+    def _check_phase(self, phase, setter_name):
+        if not isinstance(phase.structure, Crystal):
+            raise ValueError(
+                f"{setter_name} was given a {type(phase).__name__}, which "
+                "ExternalEngine can't calculate with. Please give a "
+                "ParameterSet made from a pyobjcryst Crystal."
+            )
+
+    def _install_phase(self, phase):
+        pass
+
+    def _calculate_unscaled_pattern(self, tth):
+        unscaled_pattern = np.zeros_like(tth)
+        for intensity, center, squared_width in self._get_peaks():
+            unscaled_pattern += intensity * self._get_gaussian(
+                tth, center, squared_width
+            )
+        return unscaled_pattern
+
+    def _compute_unscaled_derivatives(self, tth, parameters):
+        derivatives = {}
+        if self.peak_profile.W not in parameters:
+            return derivatives
+        derivative_w = np.zeros_like(tth)
+        for intensity, center, squared_width in self._get_peaks():
+            gaussian = self._get_gaussian(tth, center, squared_width)
+            derivative_w += (
+                intensity
+                * gaussian
+                * 4
+                * np.log(2)
+                * (tth - center) ** 2
+                / squared_width**2
+            )
+        derivatives[self.peak_profile.W] = derivative_w
+        return derivatives
+
+    def _get_phase_summary(self):
+        summary = "orthorhombic cell"
+        values = {
+            "a": self.phase.a.value,
+            "b": self.phase.b.value,
+            "c": self.phase.c.value,
+        }
+        return summary, values
+
+    def _get_peaks(self):
+        lengths = np.array(
+            [self.phase.a.value, self.phase.b.value, self.phase.c.value]
+        )
+        u_width, v_width, w_width = self._widths
+        peaks = []
+        for h in range(4):
+            for k in range(4):
+                for l_index in range(4):
+                    hkl = np.array([h, k, l_index])
+                    if not hkl.any():
+                        continue
+                    d_spacing = 1 / np.sqrt(np.sum((hkl / lengths) ** 2))
+                    sin_theta = self._wavelength / (2 * d_spacing)
+                    if sin_theta >= 1:
+                        continue
+                    theta = np.arcsin(sin_theta)
+                    center = np.degrees(2 * theta) + self._zero
+                    intensity = (
+                        1 + self._polarization_rate * np.cos(2 * theta) ** 2
+                    )
+                    squared_width = (
+                        u_width * np.tan(theta) ** 2
+                        + v_width * np.tan(theta)
+                        + w_width
+                    )
+                    peaks.append((intensity, center, squared_width))
+        return peaks
+
+    def _get_gaussian(self, tth, center, squared_width):
+        gaussian = np.exp(-4 * np.log(2) * (tth - center) ** 2 / squared_width)
+        return gaussian
+
+
 class NotificationCounter:
     """An observer that counts the notifications it receives."""
 
@@ -190,6 +342,34 @@ def other_pbso4_generator():
     other_pbso4_generator.set_instrument(instrument)
     other_pbso4_generator.set_peak_profile(PseudoVoigtProfile())
     return other_pbso4_generator
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(PowderDiffractionGenerator, id="objcryst"),
+        pytest.param(ExternalEngine, id="external"),
+    ]
+)
+def engine_class(request):
+    engine_class = request.param
+    return engine_class
+
+
+@pytest.fixture
+def pbso4_engine_generator(engine_class):
+    # A PbSO4 generator of each engine, with the components every engine
+    # supports
+    pbso4_engine_generator = engine_class()
+    pbso4_engine_generator.set_structure(
+        create_crystal_from_cif(str(PBSO4_CIF))
+    )
+    instrument = ConstantWavelengthInstrument()
+    instrument.set_wavelength(1.5406)
+    pbso4_engine_generator.set_instrument(instrument)
+    tch_profile = TCHProfile()
+    tch_profile.W.set_value(0.01)
+    pbso4_engine_generator.set_peak_profile(tch_profile)
+    return pbso4_engine_generator
 
 
 @pytest.fixture
