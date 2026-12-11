@@ -99,6 +99,16 @@ Submodules
     :undoc-members:
     :show-inheritance:
 
+|basepowderdiffractiongenerator|
+--------------------------------
+
+.. |basepowderdiffractiongenerator| replace:: diffpy.cmirietveld.basepowderdiffractiongenerator module
+
+.. automodule:: diffpy.cmirietveld.basepowderdiffractiongenerator
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
 |powderdiffractiongenerator|
 ----------------------------
 

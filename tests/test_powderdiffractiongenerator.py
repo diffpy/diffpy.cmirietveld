@@ -1257,3 +1257,22 @@ def test_print_info_before_setup_is_complete(capsys):
         "  peak_profile: not set\n"
     )
     assert actual_info == expected_info
+
+
+def test_compute_derivatives_without_objcryst_derivatives(
+    pbso4_generator, pbso4_pattern
+):
+    # Test asking the ObjCryst engine for derivatives other than the
+    # scale's, which pyobjcryst can't give yet
+    # Expected: For a user refining the scale, W and the zero shift, only
+    # the scale has a derivative, so the fit differentiates W and the zero
+    # shift by finite differences.
+    scale = pbso4_generator.scale
+    width_w = pbso4_generator.peak_profile.W
+    zero = pbso4_generator.instrument.zero
+    derivatives = pbso4_generator.compute_derivatives(
+        pbso4_pattern.tth, [scale, width_w, zero]
+    )
+    actual_parameters = list(derivatives)
+    expected_parameters = [scale]
+    assert actual_parameters == expected_parameters
